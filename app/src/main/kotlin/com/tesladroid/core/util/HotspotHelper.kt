@@ -285,6 +285,7 @@ object HotspotHelper {
         val tmClass = tetheringManager.javaClass
         val latch = CountDownLatch(1)
         val started = AtomicBoolean(false)
+        val failed = AtomicBoolean(false)
 
         val callbackClass = Class.forName("android.net.TetheringManager\$StartTetheringCallback")
         val callbackProxy = Proxy.newProxyInstance(
@@ -298,7 +299,9 @@ object HotspotHelper {
                     latch.countDown()
                 }
                 "onTetheringFailed" -> {
+                    // e.g. [14] = TETHER_ERROR_NO_CHANGE_TETHERING_PERMISSION (often blocked by device policy)
                     Log.w(TAG, "onTetheringFailed callback: ${args?.contentToString()}")
+                    failed.set(true)
                     latch.countDown()
                 }
             }
@@ -319,7 +322,8 @@ object HotspotHelper {
             val method = tmClass.getMethod("startTethering", request.javaClass, Executor::class.java, callbackClass)
             method.invoke(tetheringManager, request, directExecutor, callbackProxy)
             latch.await(3, TimeUnit.SECONDS)
-            return true
+            // No callback within the timeout is treated as pending, not failed.
+            return !failed.get()
         } catch (e: Throwable) {
             Log.d(TAG, "TetheringRequest approach fallback: ${e.message}")
         }
@@ -329,7 +333,7 @@ object HotspotHelper {
             val method = tmClass.getMethod("startTethering", Int::class.javaPrimitiveType, Executor::class.java, callbackClass)
             method.invoke(tetheringManager, TETHERING_WIFI, directExecutor, callbackProxy)
             latch.await(3, TimeUnit.SECONDS)
-            return true
+            return !failed.get()
         } catch (e: Throwable) {
             Log.w(TAG, "Legacy startTethering failed: ${e.message}")
         }

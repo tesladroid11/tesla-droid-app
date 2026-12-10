@@ -84,6 +84,15 @@ data class DashboardUiState(
     val wifiAutoStartSsid: String = "",
     val currentConnectedWifiSsid: String? = null,
 
+    // Local VPN (100.99.9.9) – disable when another VPN (e.g. corporate) is always on
+    val useLocalVpn: Boolean = true,
+    val directHttpOnly: Boolean = false,
+    val directHttpReason: String? = null,
+    // Direct HTTP address shown when local VPN or TLS certificate is unavailable
+    val localDirectUrl: String? = null,
+    // All candidate direct addresses (best first)
+    val localDirectAddresses: List<com.tesladroid.core.engine.LocalDirectAddress> = emptyList(),
+
     // TeslaDroid 7.0: Locked Screen Dimming
     val lockDim: Boolean = true,
     val powerReveal: Boolean = false,

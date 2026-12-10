@@ -148,8 +148,15 @@ git clone https://github.com/tesladroid11/tesla-droid-app.git
 cd tesla-droid-app
 
 # Build, align & sign debug APK
-.\build_tesladroid.ps1 assembleDebug
+.\build_tesladroid.ps1 assembleDebug      # Windows (PowerShell)
+./build_tesladroid.sh assembleDebug       # macOS / Linux (needs JDK 17+ and the Android SDK)
 ```
 
 The resulting signed APK will be located at:
 `app/build/outputs/apk/debug/TeslaDroid_aligned_signed.apk`
+
+Install it on a phone connected over USB or wireless debugging:
+
+```bash
+adb install -r app/build/outputs/apk/debug/TeslaDroid_aligned_signed.apk
+```

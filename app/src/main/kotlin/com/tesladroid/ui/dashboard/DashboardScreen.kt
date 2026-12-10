@@ -110,7 +110,11 @@ fun DashboardScreen(
                 // 1. Full / Short Tesla Browser URL Link Card (At the very top)
                 BrowserLinkCard(
                     url = uiState.browserUrl,
-                    shortUrl = uiState.shortUrl
+                    shortUrl = uiState.shortUrl,
+                    localUrl = uiState.localDirectUrl,
+                    localAddresses = uiState.localDirectAddresses,
+                    localVpnDisabled = uiState.directHttpOnly,
+                    directReasonLabel = uiState.directHttpReason
                 )
 
                 // 2. Hero Status Card (Big Power Button + 50% Auto-start + 50% Dim Screen)

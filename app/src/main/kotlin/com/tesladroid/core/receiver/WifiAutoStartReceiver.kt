@@ -174,6 +174,9 @@ object WifiAutoStartManager {
             if (!s.isNullOrBlank() && s != "<unknown ssid>") return s
         } catch (_: Throwable) {}
 
+        // Tiers 3-4 open ADB/Shizuku sockets; never run them on the main thread (NetworkOnMainThreadException).
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return null
+
         // Tier 3: Shizuku / Shell fallback (cmd wifi status)
         try {
             val out = com.tesladroid.engine.ShizukuBridge.executeCommand(context, "cmd wifi status")
@@ -263,7 +266,7 @@ object WifiAutoStartManager {
                 val hasAdb = bridge.isAdbPaired(context)
                 val hasShizuku = try { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED } catch (_: Throwable) { false }
                 if (hasAdb || hasShizuku) {
-                    if (bridge.checkVpnConsentRequired(context) == null) {
+                    if (bridge.checkVpnConsentRequired(context) == null || bridge.isOtherVpnActive(context)) {
                         Log.i(TAG, "Directly starting streaming from background (hasAdb=$hasAdb, hasShizuku=$hasShizuku)...")
                         bridge.startShizukuStreaming(context)
                     }

@@ -46,6 +46,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** A direct http://<ip>:8099/<code>/ address and the network interface it belongs to. */
+data class LocalDirectAddress(val interfaceName: String, val url: String)
+
 /**
  * Core Engine Bridge connects the UI layer to the native streaming subsystem:
  * - MediaProjection & hardware MediaCodec (H.264 / H.265)
@@ -81,6 +84,21 @@ class CoreEngineBridge private constructor() {
 
     private val _shortUrl = MutableStateFlow<String?>(null)
     val shortUrl: StateFlow<String?> = _shortUrl.asStateFlow()
+
+    /** Direct http://<ip>:8099/<code>/ address when direct HTTP mode is active. */
+    private val _localDirectUrl = MutableStateFlow<String?>(null)
+    val localDirectUrl: StateFlow<String?> = _localDirectUrl.asStateFlow()
+
+    /** Every candidate direct address (best first), so the user can try another if the first fails. */
+    private val _localDirectAddresses = MutableStateFlow<List<LocalDirectAddress>>(emptyList())
+    val localDirectAddresses: StateFlow<List<LocalDirectAddress>> = _localDirectAddresses.asStateFlow()
+
+    /** True when car.tesla-droid.app (:8443 over 100.99.9.9) cannot be used (VPN off/blocked or TLS cert missing). */
+    private val _directHttpOnly = MutableStateFlow(false)
+    val directHttpOnly: StateFlow<Boolean> = _directHttpOnly.asStateFlow()
+
+    private val _directHttpReason = MutableStateFlow<String?>(null)
+    val directHttpReason: StateFlow<String?> = _directHttpReason.asStateFlow()
 
     private val _connectedClientsCount = MutableStateFlow(0)
     val connectedClientsCount: StateFlow<Int> = _connectedClientsCount.asStateFlow()
@@ -179,7 +197,23 @@ class CoreEngineBridge private constructor() {
     }
 
     fun checkVpnConsentRequired(context: Context): Intent? {
+        if (!AppPreferences(context).useLocalVpn) return null
         return VpnService.prepare(context)
+    }
+
+    /** True when another app's VPN (e.g. an always-on corporate VPN) currently owns the VPN slot. */
+    fun isOtherVpnActive(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return false
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { network ->
+                cm.getNetworkCapabilities(network)
+                    ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+            } && VpnService.prepare(context) != null
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun getNativeCaptureService(): Any? {
@@ -204,19 +238,8 @@ class CoreEngineBridge private constructor() {
         // Sync all preferences to native engine storage
         AppPreferences(context).syncAllToTeslaMirror()
 
-        // 1. Start LocalAddressVpn (establishes 100.99.9.9 interface for car) if not running
-        try {
-            val vpnClass = try {
-                Class.forName("com.invmaster.teslamirror.LocalAddressVpn")
-                "com.invmaster.teslamirror.LocalAddressVpn"
-            } catch (_: Throwable) {
-                "com.tesladroid.engine.LocalAddressVpn"
-            }
-            val vpnIntent = Intent().setClassName(context.packageName, vpnClass)
-            context.startService(vpnIntent)
-        } catch (e: Throwable) {
-            Log.w("CoreEngineBridge", "LocalAddressVpn start error: ${e.message}")
-        }
+        // 1. Start LocalAddressVpn (establishes 100.99.9.9 interface for car) if allowed.
+        startLocalVpnIfAllowed(context)
 
         // 2. Bind UserService via ShizukuBridge before starting CaptureService
         try {
@@ -490,13 +513,51 @@ class CoreEngineBridge private constructor() {
         }.start()
     }
 
+    fun startLocalVpnIfAllowed(context: Context) {
+        try {
+            if (!AppPreferences(context).useLocalVpn) {
+                Log.i("CoreEngineBridge", "Local VPN disabled in settings; streaming without LocalAddressVpn.")
+            } else if (VpnService.prepare(context) != null) {
+                Log.i("CoreEngineBridge", "VPN consent not available; streaming without LocalAddressVpn.")
+            } else {
+                val vpnClass = try {
+                    Class.forName("com.invmaster.teslamirror.LocalAddressVpn")
+                    "com.invmaster.teslamirror.LocalAddressVpn"
+                } catch (_: Throwable) {
+                    "com.tesladroid.engine.LocalAddressVpn"
+                }
+                val vpnIntent = Intent().setClassName(context.packageName, vpnClass)
+                context.startService(vpnIntent)
+            }
+        } catch (e: Throwable) {
+            Log.w("CoreEngineBridge", "LocalAddressVpn start error: ${e.message}")
+        }
+    }
+
+    fun stopLocalVpn(context: Context) {
+        try {
+            val vpnClass = try {
+                Class.forName("com.invmaster.teslamirror.LocalAddressVpn")
+                "com.invmaster.teslamirror.LocalAddressVpn"
+            } catch (_: Throwable) {
+                "com.tesladroid.engine.LocalAddressVpn"
+            }
+            val vpnIntent = Intent().setClassName(context.packageName, vpnClass)
+            context.stopService(vpnIntent)
+        } catch (e: Throwable) {
+            Log.w("CoreEngineBridge", "LocalAddressVpn stop error: ${e.message}")
+        }
+    }
+
     fun initUrl(context: Context) {
         com.tesladroid.core.crypto.CertificateManager.ensureCertificateAsync(context) { success ->
-            if (success) {
-                Handler(Looper.getMainLooper()).post {
+            Handler(Looper.getMainLooper()).post {
+                if (success) {
                     _browserUrl.value = getTeslaBrowserUrl(context)
                     _shortUrl.value = getShortBrowserUrl(context)
                     refreshShortCode(context)
+                } else {
+                    refreshLocalDirectUrl(context)
                 }
             }
         }
@@ -515,8 +576,107 @@ class CoreEngineBridge private constructor() {
         val updatedShortUrl = "car.tesla-droid.app/$code"
         _shortUrl.value = updatedShortUrl
         _browserUrl.value = getTeslaBrowserUrl(context)
+        refreshLocalDirectUrl(context)
         Log.i("CoreEngineBridge", "Short URL updated: $updatedShortUrl")
         registerSessionOnCloud(context)
+    }
+
+    private fun computeDirectHttpStatus(context: Context): Pair<Boolean, String?> {
+        val vpnDisabledInPrefs = !AppPreferences(context).useLocalVpn
+        if (vpnDisabledInPrefs) {
+            return true to "Local address (Tesla on phone hotspot):"
+        }
+        if (isOtherVpnActive(context)) {
+            return true to "Another VPN is active — use direct hotspot address:"
+        }
+        val hostname = com.tesladroid.core.crypto.CertificateManager.getNodeHostname(context)
+        val hasCert = com.tesladroid.core.crypto.CertificateManager.hasValidCertificate(context, hostname)
+        if (!hasCert) {
+            return true to "TLS certificate unavailable — use direct HTTP address:"
+        }
+        return false to null
+    }
+
+    fun refreshLocalDirectUrl(context: Context) {
+        val (directOnly, reason) = computeDirectHttpStatus(context)
+        if (_directHttpOnly.value != directOnly) _directHttpOnly.value = directOnly
+        if (_directHttpReason.value != reason) _directHttpReason.value = reason
+        val addresses = getLocalDirectAddresses(context, directOnly)
+        if (_localDirectAddresses.value != addresses) _localDirectAddresses.value = addresses
+        val url = addresses.firstOrNull()?.url
+        if (_localDirectUrl.value != url) _localDirectUrl.value = url
+    }
+
+    /**
+     * When the local VPN is disabled/blocked or no Let's Encrypt TLS certificate is cached,
+     * expose the plain HTTP stream server (:8099) on reachable phone addresses.
+     */
+    fun getLocalDirectAddresses(
+        context: Context,
+        directOnlyOverride: Boolean? = null
+    ): List<LocalDirectAddress> {
+        val needDirect = directOnlyOverride ?: computeDirectHttpStatus(context).first
+        if (!needDirect) return emptyList()
+        val code = getEffectiveSessionCode(context)
+        val localVpnUsable = AppPreferences(context).useLocalVpn &&
+            !isOtherVpnActive(context) &&
+            VpnService.prepare(context) == null
+        return buildList {
+            if (localVpnUsable) {
+                add(LocalDirectAddress("local-vpn (100.99.9.9)", "http://100.99.9.9:$LOCAL_HTTP_PORT/$code/"))
+            }
+            findLocalIpv4Candidates(context).forEach { (iface, ip) ->
+                add(LocalDirectAddress(iface, "http://$ip:$LOCAL_HTTP_PORT/$code/"))
+            }
+        }
+    }
+
+    fun getLocalDirectUrl(context: Context): String? = getLocalDirectAddresses(context).firstOrNull()?.url
+
+    /**
+     * All IPv4 addresses on the phone, hotspot interface first. Not limited to RFC1918 ranges:
+     * carrier addresses like 192.0.0.x are rejected by isSiteLocalAddress but are reachable from the car.
+     */
+    private fun findLocalIpv4Candidates(context: Context): List<Pair<String, String>> {
+        return try {
+            // Interfaces backing the phone's own networks (mobile data, Wi-Fi client) are upstreams,
+            // not the hotspot the car is connected to.
+            val upstreamIfaces = try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                @Suppress("DEPRECATION")
+                cm.allNetworks.mapNotNull { cm.getLinkProperties(it)?.interfaceName }.toSet()
+            } catch (_: Throwable) {
+                emptySet()
+            }
+            // The car's gateway is the phone, so it can reach any phone address through the hotspot
+            // (e.g. the mobile-data 192.0.0.x address when the car's browser rejects the 10.x hotspot IP).
+            // Only drop interfaces that are down/loopback and the local VPN's own address.
+            val candidates = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { nif -> nif.isUp && !nif.isLoopback }
+                .flatMap { nif ->
+                    nif.inetAddresses.toList()
+                        .filterIsInstance<java.net.Inet4Address>()
+                        .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && it.hostAddress != "100.99.9.9" }
+                        .mapNotNull { addr -> addr.hostAddress?.let { nif.name to it } }
+                }
+                .distinctBy { it.second }
+            // SoftAP interfaces: swlan0 (Samsung/Qualcomm), ap0/softap0, wlan1, ap_br_* bridges.
+            val hotspotPrefixes = listOf("swlan", "ap", "softap", "wlan1")
+            val vpnPrefixes = listOf("tun", "ipsec", "ppp")
+            candidates.sortedBy { (name, _) ->
+                val isHotspotName = hotspotPrefixes.any { name.startsWith(it) }
+                val isUpstream = name in upstreamIfaces
+                when {
+                    isHotspotName && !isUpstream -> 0
+                    vpnPrefixes.any { name.startsWith(it) } -> 3
+                    !isUpstream -> 1
+                    else -> 2
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w("CoreEngineBridge", "Local IP lookup failed: ${t.message}")
+            emptyList()
+        }
     }
 
     fun getTeslaBrowserUrl(context: Context): String {
@@ -849,6 +1009,9 @@ class CoreEngineBridge private constructor() {
                 if (_shortUrl.value != currentShortUrl) {
                     _shortUrl.value = currentShortUrl
                 }
+
+                // The hotspot comes up asynchronously and Android randomizes its subnet, so keep polling.
+                refreshLocalDirectUrl(context)
 
                 // Poll StreamServer and CaptureService status
                 try {
@@ -1494,6 +1657,7 @@ class CoreEngineBridge private constructor() {
     }
 
     companion object {
+        private const val LOCAL_HTTP_PORT = 8099
         val instance: CoreEngineBridge by lazy { CoreEngineBridge() }
     }
 }

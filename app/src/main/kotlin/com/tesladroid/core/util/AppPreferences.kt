@@ -277,6 +277,11 @@ class AppPreferences(private val context: Context) {
         get() = prefs.getString("wifi_auto_start_ssid", "") ?: ""
         set(value) = putString("wifi_auto_start_ssid", value)
 
+    /** When false, streaming never requests VPN consent nor starts LocalAddressVpn (100.99.9.9). */
+    var useLocalVpn: Boolean
+        get() = prefs.getBoolean("use_local_vpn", true)
+        set(value) = putBoolean("use_local_vpn", value)
+
     fun getAllLauncherPackages(): List<String> {
         return try {
             val intent = Intent(Intent.ACTION_MAIN).apply {

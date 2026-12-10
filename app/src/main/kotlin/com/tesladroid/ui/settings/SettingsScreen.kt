@@ -324,6 +324,20 @@ private fun ControlTabContent(
         )
     }
 
+    // 0b. Network: local VPN address
+    SettingsCard(title = "NETWORK", icon = Icons.Default.Wifi) {
+        SettingsSwitchRow(
+            title = "Use local VPN (100.99.9.9)",
+            subtitle = if (uiState.useLocalVpn) {
+                "Gives the car a fixed address. Turn off if another VPN (e.g. corporate) is always on"
+            } else {
+                "Off: no VPN permission is requested; the car connects via the hotspot address"
+            },
+            checked = uiState.useLocalVpn,
+            onCheckedChange = { viewModel.setUseLocalVpn(it) }
+        )
+    }
+
     // 0a. Wi-Fi Auto-Start
     SettingsCard(title = "AUTO-START ON WI-FI NETWORK", icon = Icons.Default.Wifi) {
         SettingsSwitchRow(

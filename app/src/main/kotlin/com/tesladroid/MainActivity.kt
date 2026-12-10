@@ -51,6 +51,11 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK) {
             CoreEngineBridge.instance.startShizukuStreaming(this)
             Toast.makeText(this, "Streaming started!", Toast.LENGTH_SHORT).show()
+        } else if (CoreEngineBridge.instance.isOtherVpnActive(this)) {
+            // Another (e.g. always-on corporate) VPN cannot be replaced; stream over the hotspot address instead.
+            CoreEngineBridge.instance.refreshLocalDirectUrl(this)
+            CoreEngineBridge.instance.startShizukuStreaming(this)
+            Toast.makeText(this, "Another VPN is active – streaming without the local 100.99.9.9 address", Toast.LENGTH_LONG).show()
         } else {
             Toast.makeText(this, "VPN permission required for local car connection (100.99.9.9)", Toast.LENGTH_SHORT).show()
         }

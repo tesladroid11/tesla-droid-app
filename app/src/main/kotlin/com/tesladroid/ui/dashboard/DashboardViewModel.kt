@@ -81,6 +81,7 @@ class DashboardViewModel : ViewModel() {
             shortCode = prefs.shortCode,
             wifiAutoStart = prefs.wifiAutoStart,
             wifiAutoStartSsid = prefs.wifiAutoStartSsid,
+            useLocalVpn = prefs.useLocalVpn,
             resScale = prefs.resScale
         )
     )
@@ -187,6 +188,26 @@ class DashboardViewModel : ViewModel() {
         viewModelScope.launch {
             bridge.shortUrl.collect { url ->
                 _uiState.update { it.copy(shortUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            bridge.localDirectUrl.collect { url ->
+                _uiState.update { it.copy(localDirectUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            bridge.localDirectAddresses.collect { addresses ->
+                _uiState.update { it.copy(localDirectAddresses = addresses) }
+            }
+        }
+        viewModelScope.launch {
+            bridge.directHttpOnly.collect { directOnly ->
+                _uiState.update { it.copy(directHttpOnly = directOnly) }
+            }
+        }
+        viewModelScope.launch {
+            bridge.directHttpReason.collect { reason ->
+                _uiState.update { it.copy(directHttpReason = reason) }
             }
         }
     }
@@ -812,6 +833,18 @@ class DashboardViewModel : ViewModel() {
         if (enabled) {
             WifiAutoStartManager.checkAndTrigger(TeslaDroidApp.instance)
         }
+    }
+
+    fun setUseLocalVpn(enabled: Boolean) {
+        val appCtx = TeslaDroidApp.instance
+        prefs.useLocalVpn = enabled
+        _uiState.update { it.copy(useLocalVpn = enabled) }
+        if (!enabled) {
+            bridge.stopLocalVpn(appCtx)
+        } else if (bridge.connectionState.value != ConnectionState.IDLE) {
+            bridge.startLocalVpnIfAllowed(appCtx)
+        }
+        bridge.refreshLocalDirectUrl(appCtx)
     }
 
     fun setWifiAutoStartSsid(ssid: String) {
